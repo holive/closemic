@@ -39,4 +39,6 @@ Use `--device cpu` to force CPU processing or `--device mps` to require Metal. T
 
 We tuned the EQ on one recording. Pick a minute with both quiet and loud speech. If the voice sounds too bassy, try `--strength 0.5` to halve the finishing EQ. Use `--strength 0` to hear the same master without it.
 
+For a thin recording, try `--adaptive-body`. This experimental option measures the low end during the existing profile pass and adds a single correction for the whole recording in the finishing filter. The default remains off. Compare at equal loudness.
+
 [Listening notes and EQ comparisons](LISTENING.md) · [Restoration guide in Portuguese](RESTAURACAO.md)

@@ -196,8 +196,15 @@ def combinado(source, raw, args, tmp, mix):
             matched.unlink()
             profile_input = scaled
     with stage('Perfil adaptativo'), engine('profile', args.models) as eq:
+        if args.adaptive_body:
+            from restoration.profile import VoiceBody
+            eq.body = VoiceBody()
         render(profile_input, raw, eq, 'profile')
     scaled.unlink(missing_ok=True)
+    if args.adaptive_body:
+        gains = eq.body.gains()
+        print('Corpo · 80–120, 120–200, 200–320 Hz ·', np.round(gains, 2), 'dB')
+        return gains
 
 
 def main():
@@ -215,6 +222,8 @@ def main():
                        help='Ignorar o cache sem gravar uma nova cópia')
     parser.add_argument('--clearvoice-mix', type=float,
                         help='Proporção de ClearVoice no Combinado, de 0 a 1 (padrão 0.85)')
+    parser.add_argument('--adaptive-body', action='store_true',
+                        help='Reforço experimental de corpo por gravação no acabamento')
     parser.add_argument('--strength', type=float, help='Intensidade do Timbre C, de 0 a 1 (padrão 1)')
     parser.add_argument('--models', type=Path, default=LAB / 'models')
     parser.add_argument('--master', choices=['sala-plus', 'none'], default='sala-plus')
@@ -233,8 +242,12 @@ def main():
     source = args.source.expanduser().absolute()
     suffix = '-Sala-Plus' if args.master == 'sala-plus' else '-restored'
     full = args.engine == 'combinado' and args.master != 'none'
+    if args.adaptive_body and not full:
+        parser.error('Use --adaptive-body com o Combinado e a master Sala Plus.')
     if full:
         suffix = '-Sala-Plus-Timbre-C'
+        if args.adaptive_body:
+            suffix += '-Corpo'
     dest = (args.output or source.with_name(f'{source.stem}-{args.engine}{suffix}.wav')).expanduser().absolute()
     if not source.is_file() or not dest.parent.is_dir() or dest.suffix.lower() != '.wav' or dest.exists():
         parser.error('Choose a readable source and a new WAV path in an existing folder.')
@@ -242,7 +255,7 @@ def main():
         tmp = Path(directory)
         raw, matched = tmp / 'restored.wav', tmp / 'level.wav'
         if args.engine == 'combinado':
-            combinado(source, raw, args, tmp, mix)
+            body = combinado(source, raw, args, tmp, mix)
         elif args.engine == 'clearvoice':
             with stage('ClearVoice'):
                 clearvoice(source, raw, args.models, args.device)
@@ -263,7 +276,7 @@ def main():
             if full:
                 from timbre import finish
                 with stage('Timbre C'):
-                    finish(sala, dest, 1 if args.strength is None else args.strength)
+                    finish(sala, dest, 1 if args.strength is None else args.strength, body=body)
         else:
             os.link(matched, dest)
             print(dest)

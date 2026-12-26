@@ -20,12 +20,27 @@ DB = [0, 1, 4, 6, 5.5, 4.1, 3.2, 2.6, 1.7, .5, -.4, 0, 0, .45, .3,
       -.3, 0, 0]
 
 
-def equalize(src, dst, strength, block=60 * RATE):
+def response(strength, body):
+    base = 10 ** (np.array(DB) * strength / 20)
+    if body is None or not np.any(body):
+        return HZ, base
+    bass, warmth, low_mid = body
+    # Keep the original response outside 80–320 Hz. The boundary gains
+    # cannot exceed either adjoining band's cap.
+    knots = [80, 98, 110, 120, 145, 170, 200, 235, 265, 320]
+    extra = [0, bass, bass, min(bass, warmth), warmth, warmth,
+             min(warmth, low_mid), low_mid, low_mid, 0]
+    hz = np.union1d(HZ, knots)
+    gain = np.interp(hz, knots, extra)
+    return hz, np.interp(hz, HZ, base) * 10 ** (gain / 20)
+
+
+def equalize(src, dst, strength, block=60 * RATE, *, body=None):
     if not 0 <= strength <= 1:
         raise ValueError('Use uma intensidade entre 0 e 1.')
     if src.channels != 1 or src.samplerate != RATE or not len(src):
         raise ValueError('Use a saída mono de 48 kHz da Sala Plus.')
-    taps = signal.firwin2(2 * HALF + 1, HZ, 10 ** (np.array(DB) * strength / 20), fs=RATE)
+    taps = signal.firwin2(2 * HALF + 1, *response(strength, body), fs=RATE)
     # Inclua o contexto dos dois lados para compensar o atraso sem emendas audíveis.
     for start in range(0, len(src), block):
         left = max(0, start - HALF)
@@ -38,7 +53,7 @@ def equalize(src, dst, strength, block=60 * RATE):
         dst.write(y[start-left:end-left])
 
 
-def finish(source, dest, strength=1.0):
+def finish(source, dest, strength=1.0, *, body=None):
     if dest.exists() or dest.suffix.lower() != '.wav':
         raise ValueError('Escolha um novo arquivo WAV.')
     with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
@@ -46,7 +61,7 @@ def finish(source, dest, strength=1.0):
         filtered, final = tmp / 'eq.wav', tmp / 'final.wav'
         with sf.SoundFile(source) as src, sf.SoundFile(
                 filtered, 'w', RATE, 1, subtype='DOUBLE', format='RF64') as dst:
-            equalize(src, dst, strength)
+            equalize(src, dst, strength, body=body)
             frames = len(src)
         level, peak = master.measure(filtered)
         if level <= -69 or not np.isfinite([level, peak]).all():

@@ -27,6 +27,21 @@ O padrão `--device auto` usa Metal quando disponível. Se a inferência falhar 
 
 O Combinado guarda o áudio isolado antes da mistura em `../Podcast/Lab/.cache/clearvoice`. A chave depende do conteúdo da entrada, do modelo, da versão do processamento e do dispositivo. Cada hora ocupa cerca de 690 MB por dispositivo. Os arquivos ficam até a remoção manual. Use `--cache-dir PASTA` para mudar o destino ou `--no-cache` para ignorar o cache e evitar novas cópias. A verificação de integridade rejeita arquivos alterados.
 
+## Comparar o corpo da voz
+
+A opção experimental `--adaptive-body` mantém um ajuste constante por gravação para evitar que a voz mude de timbre a cada frase. O padrão continua desligado.
+
+```sh
+./master.py gravacao.wav -o padrao.wav
+./master.py gravacao.wav --adaptive-body -o corpo.wav
+```
+
+O perfil aproveita o espectro já calculado após a restauração. Em cada bloco, mede as três bandas em relação a 400–2200 Hz nos 30% de quadros com mais energia nessa região. Ignora quadros abaixo de −60 dB e blocos com menos de 50 quadros ativos. A mediana por banda reduz a influência de trechos atípicos.
+
+As referências aproximadas de −27, −18,5 e −9,5 dB vêm do minuto usado para calibrar o Timbre C. Depois de uma tolerância de 2 dB, o filtro compensa 60% do déficit, com tetos de 1,5 dB em 80–120 Hz, 3 dB em 120–200 Hz e 2 dB em 200–320 Hz. O reforço diminui quando a soma dos graves se aproxima de −9 dB em relação aos médios. Acima disso, ou sem dados suficientes, o ajuste é zero.
+
+O Timbre C aplica essa curva na mesma filtragem do acabamento. `--strength` controla a curva original de forma independente. Os valores no log representam os ganhos de pico solicitados por banda. A diferença audível depende da energia da voz em cada frequência. Compare antes de usar em outra captação.
+
 ## Diagnóstico
 
 `restore.py` e `master.py` têm o mesmo fluxo padrão. Use `--master none` para exportar a restauração sem a sala e sem o acabamento. Para isolar um método, use `--engine profile` ou `--engine clearvoice`. Esses modos omitem o Timbre C. Somente o modo profile aceita `--distant INÍCIO-FIM` em segundos para tratar uma fala distante com ClearVoice.

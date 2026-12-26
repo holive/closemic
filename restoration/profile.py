@@ -60,10 +60,42 @@ def features(energy):
     return np.stack(np.broadcast_arrays(*columns), axis=2).astype('f')
 
 
+class VoiceBody:
+    """Measure post-profile energy using the existing STFT, once per block."""
+    # Approximate band levels relative to 400–2200 Hz on the C reference.
+    reference = np.array([-27., -18.5, -9.5])
+    limits = np.array([1.5, 3., 2.])
+
+    def __init__(self):
+        self.levels = []
+
+    def observe(self, z):
+        edges = np.searchsorted(FREQ, [80, 120, 200, 320, 400, 2200])
+        power = np.abs(z[:edges[-1]]) ** 2
+        mid = power[edges[-2]:].sum(axis=0)
+        # Emphasize active speech and discard pauses and very short fragments.
+        active = mid >= max(1e-6, np.percentile(mid, 70))
+        if active.sum() < 50:
+            return
+        low = [power[a:b, active].sum(axis=0).mean()
+               for a, b in zip(edges[:3], edges[1:4])]
+        self.levels.append(db(low) - db(mid[active].mean()))
+
+    def gains(self):
+        if not self.levels:
+            return np.zeros(3)
+        levels = np.median(self.levels, axis=0)
+        # Leave 2 dB of tolerance. Back off if the combined low end is full.
+        total = db(np.sum(10 ** (levels / 10)))
+        headroom = np.clip((-9 - total) / 3, 0, 1)
+        return headroom * np.clip((self.reference - levels - 2) * .6, 0, self.limits)
+
+
 class AdaptiveEQ:
     rate = RATE
 
     def __init__(self, path=DEFAULT):
+        self.body = None
         with np.load(path, allow_pickle=False) as coefficients:
             self.coef = coefficients['coef'].astype('f')
             phase = coefficients['phase']
@@ -93,6 +125,8 @@ class AdaptiveEQ:
         gain = TRIANGLES.T @ curve
         np.power(10., gain * .05, out=gain)
         z *= gain
+        if self.body is not None:
+            self.body.observe(z)
         z *= self.rotation
         y = signal.istft(z, fs=RATE, nperseg=WIDTH, noverlap=WIDTH - HOP)[1]
         return y[:n]
