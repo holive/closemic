@@ -5,7 +5,6 @@ import numpy as np
 from scipy import ndimage, signal
 import soundfile as sf
 
-from .engines import engine
 from .profile import RATE, db
 
 
@@ -44,27 +43,26 @@ def enhance_quiet(clean):
     return signal.istft(z, fs=RATE, nperseg=1920, noverlap=1440)[1][:len(clean)]
 
 
-def correct(source, restored, intervals, models, converter, renderer, temp):
+def correct(source, restored, intervals, models, converter, clearvoice, temp, device):
     """Patch only selected sections of our temporary WAV. Leave source intact."""
     with sf.SoundFile(source) as original, sf.SoundFile(restored, 'r+') as output:
         if output.samplerate != RATE or output.channels != 1:
             raise ValueError('Distant dialogue requires mono 48 kHz')
         ranges = read_intervals(intervals, len(output) / RATE)
-        with engine('clearvoice', models) as net:
-            for j, (start, end) in enumerate(ranges):
-                first, last = round(start * RATE), round(end * RATE)
-                src_first = round(start * original.samplerate)
-                src_last = round(end * original.samplerate)
-                original.seek(src_first)
-                x = original.read(src_last - src_first, dtype='float32', always_2d=True).mean(1)
-                x = converter(x, original.samplerate, RATE)
-                raw = Path(temp) / f'distant-{j}-src.wav'
-                clean = Path(temp) / f'distant-{j}.wav'
-                sf.write(raw, x, RATE, subtype='FLOAT')
-                renderer(raw, clean, net, 'clearvoice')
-                voice, _ = sf.read(clean, dtype='float32')
-                y = enhance_quiet(voice)
-                blend(output, y, first, last)
+        for j, (start, end) in enumerate(ranges):
+            first, last = round(start * RATE), round(end * RATE)
+            src_first = round(start * original.samplerate)
+            src_last = round(end * original.samplerate)
+            original.seek(src_first)
+            x = original.read(src_last - src_first, dtype='float32', always_2d=True).mean(1)
+            x = converter(x, original.samplerate, RATE)
+            raw = Path(temp) / f'distant-{j}-src.wav'
+            clean = Path(temp) / f'distant-{j}.wav'
+            sf.write(raw, x, RATE, subtype='FLOAT')
+            clearvoice(raw, clean, models, device)
+            voice, _ = sf.read(clean, dtype='float32')
+            y = enhance_quiet(voice)
+            blend(output, y, first, last)
 
 
 def blend(output, y, first, last):

@@ -1,6 +1,6 @@
 # Podcast mastering for macOS
 
-`master.py` cleans up a raw WAV or MP3 and saves a 48 kHz, 24-bit mono WAV of the same length. It uses ClearVoice to reduce background noise, evens out the voice and adds a little room reverb. Once you've downloaded the model, everything runs offline on your Mac's CPU.
+`master.py` cleans up a raw WAV or MP3 and saves a 48 kHz, 24-bit mono WAV of the same length. It uses ClearVoice to reduce background noise, evens out the voice and adds a little room reverb. Once you've downloaded the model, everything runs offline. ClearVoice uses Metal on supported Macs and falls back to the CPU.
 
 ## One-time setup
 
@@ -13,7 +13,7 @@ source ../Podcast/Lab/.venv/bin/activate
 uv pip install -r restoration/neural.txt
 uv pip install --no-deps clearvoice==0.1.2
 python -m restoration.fetch ../Podcast/Lab/models
-python -m unittest restoration.test_local
+python -m unittest discover -s restoration -t .
 ```
 
 ## Master a recording
@@ -25,9 +25,15 @@ source ../Podcast/Lab/.venv/bin/activate
 
 The script keeps the original and won't overwrite an existing file. Omit `-o` to save the master beside the recording. Allow about 5 GB of temporary space per hour of audio.
 
-The master targets −19 LUFS and keeps true peaks at or below −1 dBTP. The last line shows the output path, duration and measured levels.
+The master targets −19 LUFS and keeps true peaks at or below −1 dBTP. The log shows stage timings, estimated time left in each streaming pass, output path, measured levels, duration and total processing time.
 
 The default blend is 85% ClearVoice and 15% original audio, matched for speech level before the adaptive EQ. Use `--clearvoice-mix 1` for the previous fully processed sound or `--clearvoice-mix 0` to skip ClearVoice and keep the rest of the chain.
+
+## Repeat a master
+
+By default the combined pipeline keeps the isolated voice in `../Podcast/Lab/.cache/clearvoice` (about 690 MB per hour per device). This is local audio. Delete that folder to reclaim space. Use `--no-cache` to skip both reads and writes or `--cache-dir PATH` to choose the location. Changing the blend or EQ reuses the same voice render.
+
+Use `--device cpu` to force CPU processing or `--device mps` to require Metal. The default `auto` retries on CPU if Metal inference fails.
 
 ## Try a minute first
 

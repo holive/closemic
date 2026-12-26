@@ -1,4 +1,4 @@
-"""CPU inference adapters. Fetch weights only via the explicit setup step."""
+"""Local inference adapters. Fetch weights only via the explicit setup step."""
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -38,10 +38,25 @@ def state(name, folder):
     return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
 
 
+def select_device(requested):
+    if requested == 'cpu':
+        return 'cpu'
+    import torch
+    if torch.backends.mps.is_available():
+        return 'mps'
+    if requested == 'mps':
+        raise RuntimeError('Metal indisponível. Use --device cpu ou auto.')
+    return 'cpu'
+
+
+class MetalError(RuntimeError):
+    """Only accelerator failures should trigger a CPU retry."""
+
+
 class ClearVoice:
     rate = 48000
 
-    def __init__(self, folder):
+    def __init__(self, folder, device):
         import clearvoice
         import yaml
         from clearvoice.models.mossformer2_se.mossformer2_se_wrapper import MossFormer2_SE_48K
@@ -52,6 +67,12 @@ class ClearVoice:
         self.net = MossFormer2_SE_48K(self.args).model
         self.net.load_state_dict(state('clearvoice', folder), strict=True)
         self.net.eval()
+        self.device = device
+        if device == 'mps':
+            try:
+                self.net.to(device)
+            except RuntimeError as exc:
+                raise MetalError(str(exc)) from exc
         self.decode = decode_one_audio_mossformer2_se_48k
 
     def __call__(self, x):
@@ -59,7 +80,12 @@ class ClearVoice:
         n = len(x)
         if n < self.rate:
             x = np.pad(x, (0, self.rate - n))
-        return self.decode(self.net, 'cpu', .45 * x[None, :], self.args)[:n]
+        try:
+            return self.decode(self.net, self.device, .45 * x[None, :], self.args)[:n]
+        except RuntimeError as exc:
+            if self.device == 'mps':
+                raise MetalError(str(exc)) from exc
+            raise
 
 
 @contextmanager
@@ -96,7 +122,7 @@ def resemble(folder):
 
 
 @contextmanager
-def engine(name, folder):
+def engine(name, folder, device='cpu'):
     if name == 'profile':
         from .profile import AdaptiveEQ
         yield AdaptiveEQ()
@@ -104,7 +130,7 @@ def engine(name, folder):
     import torch
     torch.set_num_threads(4)
     if name == 'clearvoice':
-        net = ClearVoice(folder)
+        net = ClearVoice(folder, device)
         with torch.inference_mode():
             yield net
     elif name == 'resemble':

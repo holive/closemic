@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Combinado C · ClearVoice → perfil adaptativo → Sala Plus → Timbre C."""
 import argparse
+from contextlib import contextmanager
+from time import monotonic
 import math
 import os
 from pathlib import Path
@@ -16,11 +18,19 @@ from scipy.signal import resample_poly
 import soundfile as sf
 
 import master
-from restoration.engines import engine, WEIGHTS
+from restoration import cache
+from restoration.engines import engine, MetalError, select_device, WEIGHTS
 
 LAB = Path(__file__).resolve().parent.parent / 'Podcast' / 'Lab'
 DEFAULT_MIX = .85
 PRE_LEVEL = -18.6  # mono input loudness of the one-minute Adobe reference
+
+
+@contextmanager
+def stage(label):
+    start = monotonic()
+    yield
+    print(f'{label} · {monotonic() - start:.2f} s', flush=True)
 
 
 def convert(data, src, dst):
@@ -32,6 +42,7 @@ def convert(data, src, dst):
 
 def render(source, output, process, name):
     """Bound memory use, preserve the clock, and join chunks inside the overlap."""
+    started = monotonic()
     rate = process.rate
     with sf.SoundFile(source) as file, sf.SoundFile(
             output, 'x', samplerate=rate, channels=1, subtype='FLOAT') as writer:
@@ -75,7 +86,9 @@ def render(source, output, process, name):
                 carry = block[-fade:].copy()
             previous = cut
             if start == 0 or cut == length or (start // step) % 10 == 0:
-                print(f'{name}  {cut / rate:.1f} / {length / rate:.1f} s', flush=True)
+                eta = (monotonic() - started) * (length - cut) / cut
+                print(f'{name}  {cut / rate:.1f} / {length / rate:.1f} s'
+                      f' · faltam ~{eta:.0f} s nesta etapa', flush=True)
         if writer.tell() != length:
             raise ValueError('Duration changed in restoration')
 
@@ -135,24 +148,71 @@ def blend_voice(source, clean, output, mix):
             dst.write(mix * wet + (1 - mix) * dry)
 
 
-def combinado(source, raw, models, tmp, mix=DEFAULT_MIX):
+def clearvoice(source, output, models, device, cache_dir=None):
+    selected = select_device(device)
+    attempts = [selected]
+    if selected == 'mps' and device == 'auto':
+        attempts.append('cpu')
+    for backend in attempts:
+        entry = None
+        if cache_dir is not None:
+            try:
+                entry = cache.cache_path(cache_dir, source, backend)
+                if cache.valid(entry):
+                    print(f'ClearVoice ({backend}) · cache reutilizado')
+                    return entry
+            except OSError as exc:
+                print(f'Cache indisponível · {exc}')
+                entry = None
+        print(f'ClearVoice ({backend})', flush=True)
+        try:
+            with engine('clearvoice', models, backend) as process:
+                render(source, output, process, 'clearvoice')
+        except MetalError as exc:
+            if device != 'auto' or backend != 'mps':
+                raise
+            print(f'Falha no Metal, reiniciando na CPU · {exc}', flush=True)
+            output.unlink(missing_ok=True)
+            continue
+        if entry is not None:
+            try:
+                cache.publish(output, entry)
+            except OSError as exc:
+                print(f'Cache não gravado · {exc}')
+        return output
+
+
+def combinado(source, raw, args, tmp, mix):
     clear, matched, scaled = [tmp / n for n in ('clear.wav', 'clear-level.wav', 'scaled.wav')]
-    with engine('clearvoice', models) as process:
-        render(source, clear, process, 'clearvoice')
-    match_input(clear, matched)
-    clear.unlink()
-    blend_voice(source, matched, scaled, mix)
-    matched.unlink()
-    with engine('profile', models) as eq:
-        render(scaled, raw, eq, 'profile')
-    scaled.unlink()
+    profile_input = source
+    if mix:
+        with stage('ClearVoice'):
+            clean = clearvoice(source, clear, args.models, args.device, args.cache_dir)
+        with stage('Nível e mistura'):
+            match_input(clean, matched)
+            if clean == clear:
+                clear.unlink()
+            blend_voice(source, matched, scaled, mix)
+            matched.unlink()
+            profile_input = scaled
+    with stage('Perfil adaptativo'), engine('profile', args.models) as eq:
+        render(profile_input, raw, eq, 'profile')
+    scaled.unlink(missing_ok=True)
 
 
 def main():
+    started = monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('-o', '--output', type=Path)
     parser.add_argument('--engine', choices=['combinado', 'profile', *WEIGHTS], default='combinado')
+    parser.add_argument('--device', choices=['auto', 'cpu', 'mps'], default='auto',
+                        help='ClearVoice no Metal quando disponível, com retorno à CPU em auto')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--cache-dir', type=Path, default=LAB / '.cache' / 'clearvoice',
+                       help='Cache local do ClearVoice no Combinado')
+    group.add_argument('--no-cache', dest='cache_dir', action='store_const', const=None,
+                       help='Ignorar o cache sem gravar uma nova cópia')
     parser.add_argument('--clearvoice-mix', type=float,
                         help='Proporção de ClearVoice no Combinado, de 0 a 1 (padrão 0.85)')
     parser.add_argument('--strength', type=float, help='Intensidade do Timbre C, de 0 a 1 (padrão 1)')
@@ -182,29 +242,32 @@ def main():
         tmp = Path(directory)
         raw, matched = tmp / 'restored.wav', tmp / 'level.wav'
         if args.engine == 'combinado':
-            if mix == 0:
-                with engine('profile', args.models) as process:
-                    render(source, raw, process, 'profile')
-            else:
-                combinado(source, raw, args.models, tmp, mix)
+            combinado(source, raw, args, tmp, mix)
+        elif args.engine == 'clearvoice':
+            with stage('ClearVoice'):
+                clearvoice(source, raw, args.models, args.device)
         else:
-            with engine(args.engine, args.models) as process:
+            with stage(args.engine), engine(args.engine, args.models) as process:
                 render(source, raw, process, args.engine)
         if args.distant:
             from restoration.distant import correct
-            correct(source, raw, args.distant, args.models, convert, render, tmp)
-        match_input(raw, matched)
+            with stage('Fala distante'):
+                correct(source, raw, args.distant, args.models, convert, clearvoice, tmp, args.device)
+        with stage('Referência de nível'):
+            match_input(raw, matched)
         raw.unlink()
-        if full:
-            from timbre import finish
-            sala = tmp / 'sala.wav'
-            master.master(matched, sala, tmp)
-            finish(sala, dest, 1 if args.strength is None else args.strength)
-        elif args.master == 'sala-plus':
-            master.master(matched, dest, tmp)
+        if args.master == 'sala-plus':
+            sala = tmp / 'sala.wav' if full else dest
+            with stage('Sala Plus'):
+                master.master(matched, sala, tmp)
+            if full:
+                from timbre import finish
+                with stage('Timbre C'):
+                    finish(sala, dest, 1 if args.strength is None else args.strength)
         else:
             os.link(matched, dest)
             print(dest)
+    print(f'Total · {monotonic() - started:.2f} s')
 
 
 if __name__ == '__main__':

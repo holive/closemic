@@ -37,7 +37,9 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         out = Path(tmp) / 'master.wav'
-        command = [sys.executable, CLI, args.source, '-o', out]
+        # The approved historical fixture predates the 85% mix.
+        command = [sys.executable, CLI, args.source, '-o', out, '--clearvoice-mix', '1',
+                   '--device', 'cpu', '--no-cache']
         subprocess.run(command, check=True)
         check(out, args.reference)
         before = out.read_bytes()
