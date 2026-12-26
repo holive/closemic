@@ -16,7 +16,7 @@ O instalador baixa o modelo MossFormer2 SE 48K e confere o SHA-256 antes do uso.
 
 ## Sequência padrão
 
-1. ClearVoice reduz o ruído. O programa recupera o nível da fala da entrada pela razão entre os percentis 95 de RMS em janelas de 50 ms.
+1. ClearVoice reduz o ruído. O programa recupera o nível da fala da entrada pela razão entre os percentis 95 de RMS em janelas de 50 ms. Antes do perfil adaptativo, mistura 85% do sinal tratado com 15% do original. Use `--clearvoice-mix 1` para reproduzir o padrão anterior ou `--clearvoice-mix 0` para pular o ClearVoice. Valores intermediários controlam a mistura linear no modo Combinado. A opção `--strength` continua controlando apenas o Timbre C.
 2. O perfil estima ganhos em 49 bandas a cada 10 ms com base no nível, nos harmônicos e no ruído. A tabela `restoration/sala-profile.npz` guarda coeficientes agregados, fase e coerência. O ajuste original usou 14 trechos de 16 segundos da mesma captação, separados do minuto de teste. Para outro microfone ou voz, avalie primeiro uma amostra.
 3. A voz restaurada entra perto de −18,6 LUFS na Sala Plus, que controla a dinâmica e acrescenta uma sala curta.
 4. O Timbre C ajusta corpo e presença. O arquivo final busca −19 LUFS e respeita o teto de −1 dBTP.

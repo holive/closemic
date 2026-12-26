@@ -27,6 +27,8 @@ The script keeps the original and won't overwrite an existing file. Omit `-o` to
 
 The master targets −19 LUFS and keeps true peaks at or below −1 dBTP. The last line shows the output path, duration and measured levels.
 
+The default blend is 85% ClearVoice and 15% original audio, matched for speech level before the adaptive EQ. Use `--clearvoice-mix 1` for the previous fully processed sound or `--clearvoice-mix 0` to skip ClearVoice and keep the rest of the chain.
+
 ## Try a minute first
 
 We tuned the EQ on one recording. Pick a minute with both quiet and loud speech. If the voice sounds too bassy, try `--strength 0.5` to halve the finishing EQ. Use `--strength 0` to hear the same master without it.

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from restore import render
+from restore import DEFAULT_MIX, blend_voice, render
 from .profile import AdaptiveEQ
 
 
@@ -17,6 +17,26 @@ class Identity:
 
 
 class StreamTests(unittest.TestCase):
+    def test_clearvoice_mix(self):
+        self.assertEqual(DEFAULT_MIX, .85)
+        for rate in (44100, 48000):
+            with self.subTest(rate=rate), tempfile.TemporaryDirectory() as folder:
+                src, clean, out = [Path(folder) / name for name in ('src.wav', 'clean.wav', 'out.wav')]
+                # Different frequencies and levels reveal both weights and gain matching.
+                t = np.arange(11 * rate) / rate
+                x = np.sin(2 * np.pi * 200 * t)
+                sf.write(src, np.column_stack((.2 * x, .6 * x)), rate, subtype='FLOAT')
+                t = np.arange(11 * 48000) / 48000
+                y = np.sin(2 * np.pi * 400 * t)
+                sf.write(clean, .1 * y, 48000, subtype='FLOAT')
+                for mix in (DEFAULT_MIX, 1):
+                    blend_voice(src, clean, out, mix)
+                    result, hz = sf.read(out)
+                    self.assertEqual(hz, 48000)
+                    self.assertEqual(len(result), len(t))
+                    expected = .4 * (mix * y + (1 - mix) * np.sin(2 * np.pi * 200 * t))
+                    np.testing.assert_allclose(result[32:-32], expected[32:-32], atol=.0005)
+
     def test_custom_profile(self):
         eq = AdaptiveEQ()
         for length in (13, 48000, 196000):

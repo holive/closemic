@@ -19,6 +19,7 @@ import master
 from restoration.engines import engine, WEIGHTS
 
 LAB = Path(__file__).resolve().parent.parent / 'Podcast' / 'Lab'
+DEFAULT_MIX = .85
 PRE_LEVEL = -18.6  # mono input loudness of the one-minute Adobe reference
 
 
@@ -110,17 +111,37 @@ def speech_level(path):
     return level
 
 
-def combinado(source, raw, models, tmp):
-    # Recover the original speech level before the level-sensitive adaptive filter.
+def blend_voice(source, clean, output, mix):
+    """Match speech levels, then blend before the level-sensitive profile."""
+    gain = speech_level(source) / speech_level(clean)
+    with sf.SoundFile(source) as src, sf.SoundFile(
+            output, 'w', 48000, 1, subtype='FLOAT', format='RF64') as dst:
+        for block in sf.blocks(clean, blocksize=480000, dtype='float32'):
+            wet = block * gain
+            if mix == 1:
+                dst.write(wet)
+                continue
+            # Whole-second boundaries keep resampling aligned. Include context
+            # on both sides to avoid filter transients at ten-second joins.
+            second = dst.tell() // 48000
+            left = max(0, second - 1)
+            src.seek(left * src.samplerate)
+            data = src.read((second + 11 - left) * src.samplerate,
+                            dtype='float32', always_2d=True).mean(axis=1)
+            offset = (second - left) * 48000
+            dry = convert(data, src.samplerate, 48000)[offset:offset + len(block)]
+            if len(dry) != len(block):
+                raise ValueError('Duração incompatível na mistura do ClearVoice.')
+            dst.write(mix * wet + (1 - mix) * dry)
+
+
+def combinado(source, raw, models, tmp, mix=DEFAULT_MIX):
     clear, matched, scaled = [tmp / n for n in ('clear.wav', 'clear-level.wav', 'scaled.wav')]
     with engine('clearvoice', models) as process:
         render(source, clear, process, 'clearvoice')
     match_input(clear, matched)
     clear.unlink()
-    gain = speech_level(source) / speech_level(matched)
-    with sf.SoundFile(scaled, 'w', 48000, 1, subtype='FLOAT', format='RF64') as dst:
-        for block in sf.blocks(matched, blocksize=480000, dtype='float32'):
-            dst.write(block * gain)
+    blend_voice(source, matched, scaled, mix)
     matched.unlink()
     with engine('profile', models) as eq:
         render(scaled, raw, eq, 'profile')
@@ -132,12 +153,18 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('-o', '--output', type=Path)
     parser.add_argument('--engine', choices=['combinado', 'profile', *WEIGHTS], default='combinado')
+    parser.add_argument('--clearvoice-mix', type=float,
+                        help='Proporção de ClearVoice no Combinado, de 0 a 1 (padrão 0.85)')
     parser.add_argument('--strength', type=float, help='Intensidade do Timbre C, de 0 a 1 (padrão 1)')
     parser.add_argument('--models', type=Path, default=LAB / 'models')
     parser.add_argument('--master', choices=['sala-plus', 'none'], default='sala-plus')
     parser.add_argument('--distant', action='append', metavar='START-END', default=[],
                         help='Treat distant speech within this range of seconds, using ClearVoice')
     args = parser.parse_args()
+    if args.clearvoice_mix is not None and (args.engine != 'combinado'
+                                            or not 0 <= args.clearvoice_mix <= 1):
+        parser.error('Use --clearvoice-mix de 0 a 1 somente com o Combinado.')
+    mix = DEFAULT_MIX if args.clearvoice_mix is None else args.clearvoice_mix
     if args.strength is not None and (args.engine != 'combinado' or args.master == 'none'
                                       or not 0 <= args.strength <= 1):
         parser.error('Use --strength de 0 a 1 com a master do Combinado.')
@@ -155,7 +182,11 @@ def main():
         tmp = Path(directory)
         raw, matched = tmp / 'restored.wav', tmp / 'level.wav'
         if args.engine == 'combinado':
-            combinado(source, raw, args.models, tmp)
+            if mix == 0:
+                with engine('profile', args.models) as process:
+                    render(source, raw, process, 'profile')
+            else:
+                combinado(source, raw, args.models, tmp, mix)
         else:
             with engine(args.engine, args.models) as process:
                 render(source, raw, process, args.engine)
